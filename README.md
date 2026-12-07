@@ -16,16 +16,17 @@ Below the sliders, orange hints say what a combination of settings needs from th
 | Fleet growth | 0 to ×10 | How fast attacks grow wave by wave; 0 stops growth |
 | Spread to other stars | 0 to ×20 | Chance that seeds launch; 0 stops new launches |
 | Ground bases landing | 0 to ×20 | How often hives send relays to found ground bases on planets of their star; 0 stops new landings |
-| Ground bases per planet | ×1 to ×5 | Relays a hive may have on each planet at once (the game allows 7, fewer in stars with many hives) |
+| Ground bases per planet | ×1 to ×5 | Scales a hive's per-star relay cap (7 per rocky planet, fewer in stars with many hives) |
 | Build and replication speed | ×0.1 to ×10 | Hive and base construction and unit production |
 | Power threat, combat threat | ×0.01 to ×100 | The game's threat factors. Power threat only feeds ground bases; space threat from Dyson spheres follows attack frequency |
 | Experience from combat | ×0.01 to ×20 | The game's experience factor |
 | Unit capacity | ×1 to ×20 | Units a hive or base may hold. Also raises the space attack cap, up to 1440 |
 | Free unit production | ×1 to ×50 | Extra replicator passes per tick, costing the hive no matter or energy |
-| Enemy damage | ×0.1 to ×100 | Damage to buildings, the mecha and planetary shields |
-| Enemy durability | ×0.1 to ×100 | Divides damage taken by Dark Fog units and buildings. Works on top of level 30 |
-| New hive level, head start | 0 to 30, 0 to 4 | Only hives founded from now on |
-| Threat level | 0 to 100% | Sets the attack meter of every hive and ground base once, when you release the slider; 100% starts their attacks. Shows the highest meter. Not stored; Passive and lower never attack |
+| Enemy damage | ×0.1 to ×100 | Damage to buildings, drones/fleets, the mecha, its personal energy shield and planetary shields |
+| Enemy durability | ×0.1 to ×100 | Divides post-armor damage taken by Dark Fog units and buildings (without skewing enemy EXP). Works on top of level 30 |
+| New hive level | 0 to 30 | Starting level for hives founded from now on |
+| New hive head start | 0 to 4 | Vanilla galaxy-generation growth setting (not read by in-game founded hives) |
+| Threat level | 0 to 100% | Sets the attack meter of every realized hive and ground base once, when you release the slider; 100% starts their attacks. Shows the highest meter. Not stored; Passive and Dummy never start raids |
 
 The game's own settings are stored in your save. Attack frequency, fleet size, fleet growth, spread, ground base landing and per-planet limit, unit capacity, production, enemy damage and durability are stored per galaxy in the config file, so saves of the same galaxy share them.
 
@@ -41,7 +42,7 @@ Loading, saving and space attacks work in a game with this mod. Both mods patch 
 - Ground bases come only from hives in the same star system. Planets of stars without a hive stay empty until a seed founds a hive there, so raise spread as well; with Galactic Scale's many stars most systems start without one.
 - Landing needs idle relays: a hive builds them with build speed, so very high landing values run out of relays.
 - Lowering difficulty is recorded the same way as the game's own change, so metadata follows the lowest value reached. Unlike the game's own change, no metadata is charged.
-- Build speed and combat threat are also written to the save's game description. Not built for multiplayer. Removing the mod keeps the save's game settings, and attack thresholds return to normal after each hive's next attack.
+- `gameDesc.combatSettings` is left untouched (so the save seed key and metadata cluster identity never change). Not built for multiplayer. Removing the mod keeps the save's game settings, and attack thresholds return to normal after each hive's next attack.
 
 ## Building from source
 

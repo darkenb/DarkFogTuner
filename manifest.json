@@ -1,8 +1,8 @@
 {
     "name": "DarkFogTuner",
-    "version_number": "1.4.0",
+    "version_number": "1.4.1",
     "website_url": "https://github.com/darkenb/DarkFogTuner",
-    "description": "In-game panel (Ctrl+Shift+K) to change Dark Fog difficulty live: aggressiveness, attack frequency, fleet size and growth, spread, unit capacity and production, enemy damage and durability.",
+    "description": "In-game panel (Ctrl+Shift+K) to change Dark Fog difficulty live: aggressiveness, attack frequency, fleet size/growth, spread, ground base landings/cap, threat level, unit capacity/production, enemy damage and durability.",
     "dependencies": [
         "xiaoye97-BepInEx-5.4.17"
     ]

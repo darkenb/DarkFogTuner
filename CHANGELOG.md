@@ -1,3 +1,13 @@
+## 1.4.1
+
+- Fixed a critical bug where changing build speed or combat threat mutated `gameDesc.combatSettings`, shifting `GetClusterSeedKey()` on the next frame (resetting all 10 custom factors to ×1 while keeping the panel on the old values, compounding space fleet sizes and splitting `property.dsp` metadata). Those 5 vanilla reads are now transpiled to `history.combatSettings` instead.
+- Fixed ground bases stalling permanently when `Fleet size` / `Unit capacity` exceeded the fixed 72/108 formation port counts (including the Extreme preset).
+- Scaled enemy durability after flat armor subtraction and the `100 / slice` floor so turret damage forecasts match real hits and enemy EXP no longer collapses quadratically.
+- Scaled enemy hits against Icarus's personal energy shield (`MechaEnergyShieldResist`).
+- Replaced the recursive `DetermineRelayDemand` loop with a single-pass dispatch cap transpiler (fixes stale `idleRelayCount` overshoot, suppression RNG skew and repeated `Debug.Log` spam) and added dynamic resizing for `idleRelayIds`.
+- Free unit production now preserves `builder.matter`, `builder.energy` and `matterConsumeStat`, supports fractional multipliers via a remainder accumulator, checks `builder.state >= 3` before indexing `forms[]`, and exits early when `form.vacancyCount <= 0 || form.supplyBalance <= 0` before calling `ExtraPasses` or entering `try/finally` (avoids per-tick overhead on full formations across large galaxies).
+- Added upper-bound / `Infinity` config clamping, nonzero clamping for low enemy damage and shield bleed-through, `double` precision in `ScaleThreat`, `Spread = 0` exact-zero guard, `OnDFAggressivenessChanged` dirty check, batched config saves, `Esc` to close only the panel, `Slider.navigation = None`, `AssemblyVersion` (`1.4.1.0`), `OnDestroy` cleanup, compact Peaceful mode height, viewport clamping on initial spawn, accurate `minimalPropertyMultiplier` summary, `initialGrowth` Normal mark (`1.0`), `0.###` invariant formatting, and corrected `Passive` / `New hive head start` hints.
+
 ## 1.4.0
 
 - New slider "Ground bases landing": how often hives send relays to found ground bases on the planets of their star. Above ×1 a hive sends more than one per check and keeps more out; 0 stops new landings.

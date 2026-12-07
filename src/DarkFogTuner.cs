@@ -3,14 +3,20 @@ using BepInEx.Configuration;
 using HarmonyLib;
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
+using System.Reflection;
 using System.Reflection.Emit;
 using UnityEngine;
 using UnityEngine.UI;
 
+[assembly: AssemblyVersion("1.4.1.0")]
+[assembly: AssemblyFileVersion("1.4.1.0")]
+[assembly: AssemblyInformationalVersion("1.4.1")]
+
 namespace DarkFogTuner
 {
-    [BepInPlugin("bug.dsp.darkfogtuner", "DarkFogTuner", "1.4.0")]
+    [BepInPlugin("bug.dsp.darkfogtuner", "DarkFogTuner", "1.4.1")]
     public class Plugin : BaseUnityPlugin
     {
         const int Aggression = 0, Frequency = 1, FleetSize = 2, FleetGrowth = 3, Spread = 4, Landing = 5, PerPlanet = 6, Growth = 7, PowerThreat = 8, BattleThreat = 9, BattleExp = 10, Capacity = 11, Production = 12, EnemyDamage = 13, EnemyHealth = 14, NewLevel = 15, NewGrowth = 16, Threat = 17;
@@ -63,12 +69,15 @@ namespace DarkFogTuner
             new KeyValuePair<string, float[]>(name, v.Concat(new[] { float.NaN, float.NaN, float.NaN }).ToArray());
 
         // Read by the patches from the game's worker threads.
-        public static float AttackFrequency = 1f, FleetSizeFactor = 1f, FleetGrowthFactor = 1f, SpreadFactor = 1f, LandingFactor = 1f, PerPlanetFactor = 1f, UnitCapacity = 1f, ProductionFactor = 1f, EnemyDamageFactor = 1f, EnemyHealthFactor = 1f;
+        public static volatile float AttackFrequency = 1f, FleetSizeFactor = 1f, FleetGrowthFactor = 1f, SpreadFactor = 1f, LandingFactor = 1f, PerPlanetFactor = 1f, UnitCapacity = 1f, ProductionFactor = 1f, EnemyDamageFactor = 1f, EnemyHealthFactor = 1f;
 
+        static Harmony harmony;
         static ConfigEntry<KeyboardShortcut> hotkey;
         static ConfigFile config;
         static long galaxy = NoGalaxy;
         static bool dirty, threatDirty, syncing;
+        static float combatPanelHeight = 719f;
+        static readonly Func<GameHistoryData, float> metadataGetter = BuildMetadataGetter();
         static readonly float[] draft = new float[Rows.Length];
         // The values when the panel opened: the new hive rows are the game's own settings, so their hint compares against these, not Normal.
         static float[] opened = new float[Rows.Length];
@@ -87,34 +96,56 @@ namespace DarkFogTuner
         {
             config = Config;
             hotkey = Config.Bind("General", "Hotkey", new KeyboardShortcut(KeyCode.K, KeyCode.LeftControl, KeyCode.LeftShift), "Opens and closes the panel.");
-            new Harmony("bug.dsp.darkfogtuner").PatchAll(typeof(Patches));
+            harmony = new Harmony("bug.dsp.darkfogtuner");
+            harmony.PatchAll(typeof(Patches));
+        }
+
+        void OnDestroy()
+        {
+            harmony?.UnpatchSelf();
+            harmony = null;
+            if (win != null) { UnityEngine.Object.Destroy(win); win = null; }
         }
 
         static bool InGame => GameMain.isRunning && !DSPGame.IsMenuDemo && GameMain.data != null && GameMain.data.gameDesc != null;
+
+        internal static void SyncGalaxy(GameData data)
+        {
+            if (config == null || DSPGame.IsMenuDemo) return;
+            long key = data?.gameDesc != null ? data.GetClusterSeedKey() : NoGalaxy;
+            if (key != galaxy) { galaxy = key; LoadGalaxy(); }
+        }
+
+        internal static void ClosePanel()
+        {
+            if (!Open) return;
+            if (dirty && InGame) Apply();
+            win.SetActive(false);
+        }
 
         void Update()
         {
             long key = InGame ? GameMain.data.GetClusterSeedKey() : NoGalaxy;
             if (key != galaxy) { galaxy = key; LoadGalaxy(); }
+            bool uiActive = UIRoot.instance?.uiGame != null && UIRoot.instance.uiGame.active;
             // Only the panel stops here, the galaxy's factors stay loaded. Paused means the Esc menu; the game UI is closed on the main menu and while loading.
-            if (key == NoGalaxy || GameMain.isPaused || !UIRoot.instance.uiGame.active)
+            if (key == NoGalaxy || GameMain.isPaused || !uiActive)
             {
-                if (Open)
-                {
-                    if (dirty) Apply();
-                    win.SetActive(false);
-                }
+                ClosePanel();
                 return;
             }
             if (hotkey.Value.IsDown() && !VFInput.inputing)
             {
                 if (win == null) Build();
-                win.SetActive(!win.activeSelf);
-                if (win.activeSelf)
+                if (win == null) return;
+                if (win.activeSelf) ClosePanel();
+                else
                 {
+                    win.SetActive(true);
                     win.transform.SetAsLastSibling();
                     ReadDraft();
                     ShowDraft();
+                    ClampToCanvas((RectTransform)win.transform);
                 }
             }
             if (Open && dirty && !Input.GetMouseButton(0))  // on release: rescaling fleets mid-drag would stack rounding and clamps
@@ -124,7 +155,7 @@ namespace DarkFogTuner
             }
         }
 
-        static bool Open => win != null && win.activeSelf;
+        internal static bool Open => win != null && win.activeSelf;
 
         static ConfigEntry<float> Stored(string name) => config.Bind("Galaxy " + galaxy, name, 1f);
 
@@ -132,22 +163,36 @@ namespace DarkFogTuner
         {
             dirty = false;
             bool none = galaxy == NoGalaxy;
-            AttackFrequency = none ? 1f : Load("AttackFrequency", Frequency);
-            FleetSizeFactor = none ? 1f : Load("FleetSize", FleetSize);
-            FleetGrowthFactor = none ? 1f : Load("FleetGrowth", FleetGrowth);
-            SpreadFactor = none ? 1f : Load("Spread", Spread);
-            LandingFactor = none ? 1f : Load("Landing", Landing);
-            PerPlanetFactor = none ? 1f : Load("PerPlanet", PerPlanet);
-            UnitCapacity = none ? 1f : Load("UnitCapacity", Capacity);
-            ProductionFactor = none ? 1f : Load("Production", Production);
-            EnemyDamageFactor = none ? 1f : Load("EnemyDamage", EnemyDamage);
-            EnemyHealthFactor = none ? 1f : Load("EnemyHealth", EnemyHealth);
+            if (none || config == null)
+            {
+                AttackFrequency = FleetSizeFactor = FleetGrowthFactor = SpreadFactor = LandingFactor = PerPlanetFactor = UnitCapacity = ProductionFactor = EnemyDamageFactor = EnemyHealthFactor = 1f;
+                return;
+            }
+            bool prevSave = config.SaveOnConfigSet;
+            config.SaveOnConfigSet = false;
+            try
+            {
+                AttackFrequency = Load("AttackFrequency", Frequency);
+                FleetSizeFactor = Load("FleetSize", FleetSize);
+                FleetGrowthFactor = Load("FleetGrowth", FleetGrowth);
+                SpreadFactor = Load("Spread", Spread);
+                LandingFactor = Load("Landing", Landing);
+                PerPlanetFactor = Load("PerPlanet", PerPlanet);
+                UnitCapacity = Load("UnitCapacity", Capacity);
+                ProductionFactor = Load("Production", Production);
+                EnemyDamageFactor = Load("EnemyDamage", EnemyDamage);
+                EnemyHealthFactor = Load("EnemyHealth", EnemyHealth);
+            }
+            finally { config.SaveOnConfigSet = prevSave; }
+            if (Open && InGame) { ReadDraft(); ShowDraft(); }
         }
 
-        // A hand-edited config must not reach the patches as 0 or NaN: several of them divide by these.
-        static float Load(string name, int row) => Clamp(Stored(name).Value, Rows[row].ZeroAtLeft ? 0f : Rows[row].Min);
+        // A hand-edited config must not reach the patches as 0, NaN, Infinity or extreme overflow values.
+        static float Load(string name, int row) => Clamp(Stored(name).Value, Rows[row].ZeroAtLeft ? 0f : Rows[row].Min, Rows[row].Max);
 
-        public static float Clamp(float v, float min) => v >= min ? v : min;
+        public static float Clamp(float v, float min) => !float.IsNaN(v) && !float.IsInfinity(v) && v >= min ? v : min;
+
+        public static float Clamp(float v, float min, float max) => float.IsNaN(v) || float.IsNegativeInfinity(v) || v < min ? min : (float.IsPositiveInfinity(v) || v > max ? max : v);
 
         // Highest attack meter, in percent of its attack threshold, over realized hives and ground bases; with a value, every meter is set to it first.
         // Meters at the game's "never attacks" threshold (passive levels) are left alone.
@@ -165,6 +210,7 @@ namespace DarkFogTuner
                 foreach (EnemyDFHiveSystem first in sector.dfHives)
                     for (EnemyDFHiveSystem hive = first; hive != null; hive = hive.nextSibling)
                         if (hive.realized) Visit(ref hive.evolve);
+            if (GameMain.data.factories != null)
             foreach (PlanetFactory factory in GameMain.data.factories)
             {
                 var bases = factory?.enemySystem?.bases;
@@ -177,7 +223,18 @@ namespace DarkFogTuner
 
         public static int ThreatAt(int maxThreat, float percent) => (int)Math.Min(maxThreat, maxThreat * (double)percent / 100.0);
 
-        public static float MetadataMultiplier(GameHistoryData history) => Traverse.Create(history).Property<float>("currentPropertyMultiplier").Value;
+        static Func<GameHistoryData, float> BuildMetadataGetter()
+        {
+            MethodInfo m = AccessTools.PropertyGetter(typeof(GameHistoryData), "currentPropertyMultiplier");
+            if (m != null)
+            {
+                try { return (Func<GameHistoryData, float>)Delegate.CreateDelegate(typeof(Func<GameHistoryData, float>), m); }
+                catch { }
+            }
+            return h => Traverse.Create(h).Property<float>("currentPropertyMultiplier").Value;
+        }
+
+        public static float MetadataMultiplier(GameHistoryData history) => metadataGetter(history);
 
         static void ReadDraft()
         {
@@ -211,7 +268,8 @@ namespace DarkFogTuner
             GameHistoryData history = GameMain.data.history;
             ref CombatSettings c = ref history.combatSettings;
             EAggressiveLevel oldLevel = c.aggressiveLevel;
-            float ratio = draft[FleetSize] / FleetSizeFactor;
+            float oldFreq = AttackFrequency;
+            float ratio = FleetSizeFactor > 0f ? draft[FleetSize] / FleetSizeFactor : 1f;
             if (draft[Aggression] >= 0) c.aggressiveness = AggressionValues[(int)draft[Aggression]];  // -1: a value that is none of the game's levels stays
             c.growthSpeedFactor = draft[Growth];
             c.powerThreatFactor = draft[PowerThreat];
@@ -219,37 +277,49 @@ namespace DarkFogTuner
             c.battleExpFactor = draft[BattleExp];
             c.initialLevel = draft[NewLevel];
             c.initialGrowth = draft[NewGrowth];
-            AttackFrequency = Stored("AttackFrequency").Value = draft[Frequency];
-            FleetSizeFactor = Stored("FleetSize").Value = draft[FleetSize];
-            FleetGrowthFactor = Stored("FleetGrowth").Value = draft[FleetGrowth];
-            SpreadFactor = Stored("Spread").Value = draft[Spread];
-            LandingFactor = Stored("Landing").Value = draft[Landing];
-            PerPlanetFactor = Stored("PerPlanet").Value = draft[PerPlanet];
-            UnitCapacity = Stored("UnitCapacity").Value = draft[Capacity];
-            ProductionFactor = Stored("Production").Value = draft[Production];
-            EnemyDamageFactor = Stored("EnemyDamage").Value = draft[EnemyDamage];
-            EnemyHealthFactor = Stored("EnemyHealth").Value = draft[EnemyHealth];
+            bool prevSave = config.SaveOnConfigSet;
+            config.SaveOnConfigSet = false;
+            try
+            {
+                AttackFrequency = Stored("AttackFrequency").Value = draft[Frequency];
+                FleetSizeFactor = Stored("FleetSize").Value = draft[FleetSize];
+                FleetGrowthFactor = Stored("FleetGrowth").Value = draft[FleetGrowth];
+                SpreadFactor = Stored("Spread").Value = draft[Spread];
+                LandingFactor = Stored("Landing").Value = draft[Landing];
+                PerPlanetFactor = Stored("PerPlanet").Value = draft[PerPlanet];
+                UnitCapacity = Stored("UnitCapacity").Value = draft[Capacity];
+                ProductionFactor = Stored("Production").Value = draft[Production];
+                EnemyDamageFactor = Stored("EnemyDamage").Value = draft[EnemyDamage];
+                EnemyHealthFactor = Stored("EnemyHealth").Value = draft[EnemyHealth];
+            }
+            finally
+            {
+                config.SaveOnConfigSet = prevSave;
+                config.Save();
+            }
 
-            // The game reads these two from gameDesc in hive cores, tinders and relays. Leave the rest alone: StarGen rebuilds the galaxy from maxDensity and initialColonize on every load.
-            GameMain.data.gameDesc.combatSettings.growthSpeedFactor = c.growthSpeedFactor;
-            GameMain.data.gameDesc.combatSettings.battleThreatFactor = c.battleThreatFactor;
+            // Never mutate gameDesc.combatSettings: GetClusterSeedKey() embeds its difficulty, so changing it shifts the galaxy key
+            // (resetting factors and duplicating property.dsp metadata). Patches.HistoryCombatSettings redirects the 5 gameDesc reads to history.
 
             // Same bookkeeping as the game's own aggressiveness change, so metadata is not earned at a level that was left.
             history.minimalPropertyMultiplier = Math.Min(history.minimalPropertyMultiplier, MetadataMultiplier(history));
             history.minimalDifficulty = Math.Min(history.minimalDifficulty, c.difficulty);
 
+            bool rescaleFleet = Math.Abs(ratio - 1f) > 0.0001f;
             SpaceSector sector = GameMain.data.spaceSector;
             if (sector?.dfHives != null)
                 foreach (EnemyDFHiveSystem first in sector.dfHives)
                     for (EnemyDFHiveSystem hive = first; hive != null; hive = hive.nextSibling)
                     {
-                        if (hive.lancerAssaultCountBase >= 1f) hive.lancerAssaultCountBase = ClampAssault(hive.lancerAssaultCountBase * ratio);
+                        if (rescaleFleet && hive.lancerAssaultCountBase >= 1f) hive.lancerAssaultCountBase = ClampAssault(hive.lancerAssaultCountBase * ratio);
                         hive.CalcFormsSupply();
                     }
-            foreach (PlanetFactory factory in GameMain.data.factories)
-                factory?.enemySystem?.CalcFormsSupply();
-            // Recomputes every hive's and base's attack threshold (with our factor) and keeps their progress towards it.
-            sector?.OnDFAggressivenessChanged(oldLevel, c.aggressiveLevel);
+            if (GameMain.data.factories != null)
+                foreach (PlanetFactory factory in GameMain.data.factories)
+                    factory?.enemySystem?.CalcFormsSupply();
+            // Only recompute attack thresholds when aggressiveness or attack frequency actually changed (calling on Passive/Dummy wipes counter-attack hatred).
+            if (oldLevel != c.aggressiveLevel || Math.Abs(oldFreq - AttackFrequency) > 0.0001f)
+                sector?.OnDFAggressivenessChanged(oldLevel, c.aggressiveLevel);
             if (threatDirty) ThreatLevel(draft[Threat]);  // only when that slider moved: it shows the highest meter, not each one
             threatDirty = false;
         }
@@ -260,23 +330,39 @@ namespace DarkFogTuner
         // The game resets the base below 1.
         public static float ClampAssault(float count) => Math.Max(2.5f, Math.Min(FleetCap(), count));
 
-        public static int ScaleSupply(int supply) => (int)(supply * (double)UnitCapacity);
+        public static int ScaleSupply(int supply) => ScaleSupply(supply, 0);
+
+        public static int ScaleSupply(int supply, int portCount)
+        {
+            if (supply <= 0) return supply;
+            int scaled = (int)Math.Min(int.MaxValue, Math.Max(0.0, supply * (double)UnitCapacity));
+            return portCount > 0 ? Math.Min(portCount, scaled) : scaled;
+        }
 
         // Enemy shots carry caster type Enemy; everything aimed at an enemy is the player's.
         public static int ScaleDamage(int damage, ETargetType target, ETargetType caster)
         {
             if (damage <= 0) return damage;
-            if (target == ETargetType.Enemy) return EnemyHealthFactor == 1f ? damage : Math.Max(1, (int)(damage / (double)EnemyHealthFactor));
-            if (caster != ETargetType.Enemy || EnemyDamageFactor == 1f) return damage;
-            return (int)Math.Min(int.MaxValue, damage * (double)EnemyDamageFactor);
+            float health = EnemyHealthFactor;
+            if (target == ETargetType.Enemy) return health == 1f ? damage : Math.Max(1, (int)Math.Min(int.MaxValue, damage / (double)health));
+            float enemy = EnemyDamageFactor;
+            if (caster != ETargetType.Enemy || enemy == 1f) return damage;
+            return Math.Max(1, (int)Math.Min(int.MaxValue, damage * (double)enemy));
+        }
+
+        public static int UnscaleEnemyDamage(int damage)
+        {
+            float enemy = EnemyDamageFactor;
+            if (damage <= 0 || enemy == 1f) return damage;
+            return (int)Math.Min(int.MaxValue, Math.Max(1.0, Math.Round(damage / (double)enemy)));
         }
 
         // 1e9 is the game's "never attacks" threshold for passive levels.
-        public static int ScaleThreat(int threat) => threat >= 1000000000 ? threat : Math.Max(1, (int)(threat / AttackFrequency));
+        public static int ScaleThreat(int threat) => threat >= 1000000000 ? threat : (int)Math.Min(int.MaxValue, Math.Max(1.0, threat / (double)AttackFrequency));
 
-        public static int ScaleCount(int count) => count <= 0 ? count : Math.Max(1, (int)(count * FleetSizeFactor + 0.5f));
+        public static int ScaleCount(int count) => count <= 0 ? count : Math.Max(1, (int)Math.Min(int.MaxValue, count * (double)FleetSizeFactor + 0.5));
 
-        public static double SpreadChance() => 0.0625 * SpreadFactor;
+        public static double SpreadChance() => SpreadFactor <= 0f ? -1.0 : 0.0625 * SpreadFactor;
 
         // Each hive sends at most one relay per demand check (every 600 ticks); a landed relay builds a ground base.
         public static int LandingPasses() => LandingFactor <= 1f ? 1 : (int)(LandingFactor + 0.5f);
@@ -317,9 +403,10 @@ namespace DarkFogTuner
             return true;
         }
 
-        // The Normal preset's value; rows it leaves alone start from their minimum.
+        // The Normal preset's value; initialGrowth defaults to 1 in vanilla CombatSettings.SetDefault().
         public static float NormalValue(int i)
         {
+            if (i == NewGrowth) return 1f;
             float v = Presets[NormalPreset].Value[i];
             return float.IsNaN(v) ? Rows[i].Min : v;
         }
@@ -336,8 +423,9 @@ namespace DarkFogTuner
 
         static string ValueText(int i)
         {
+            var inv = CultureInfo.InvariantCulture;
             Row row = Rows[i];
-            return i == Aggression ? (draft[i] >= 0 ? AggressionNames[(int)draft[i]] : "?") : i == Threat ? draft[i].ToString("0") + "%" : row.Whole ? draft[i].ToString("0") : "×" + draft[i].ToString("0.##");
+            return i == Aggression ? (draft[i] >= 0 ? AggressionNames[(int)draft[i]] : "?") : i == Threat ? draft[i].ToString("0", inv) + "%" : row.Whole ? draft[i].ToString("0", inv) : "×" + draft[i].ToString("0.###", inv);
         }
 
         // Every row reads "higher is harder", so the bar's side and colour say which way a setting left Normal.
@@ -360,21 +448,27 @@ namespace DarkFogTuner
         public static List<string> Hints(float[] v, float[] opened)
         {
             var hints = new List<string>();
-            bool passive = v[Aggression] >= 0 && v[Aggression] <= 1;
-            if (passive && (v[Frequency] > 1f || v[FleetSize] > 1f || v[EnemyDamage] > 1f))
-                hints.Add("Passive and Dummy never attack: attack settings have no effect at this level.");
+            bool dummy = v[Aggression] == 0f;
+            bool passive = v[Aggression] == 1f;
+            bool attackRaised = v[Frequency] > 1f || v[FleetSize] > 1f || v[FleetGrowth] > 1f || v[PowerThreat] > 1f || v[BattleThreat] > 1f || v[Threat] > 0f;
+            if (dummy && (attackRaised || v[EnemyDamage] > 1f))
+                hints.Add("Dummy never fights back: attack and enemy damage settings do nothing.");
+            else if (passive && attackRaised)
+                hints.Add("Passive never starts raids: attack settings have no effect (still defends).");
             if (v[Landing] == 0f) hints.Add("Ground bases landing 0: no new ground bases; bases already built stay.");
             else if ((v[Landing] > 1f || v[PerPlanet] > 1f) && v[Spread] <= 1f)
                 hints.Add("Bases only land in star systems with a hive: raise Spread to reach empty systems.");
             if (v[Landing] >= 3f && v[Growth] <= 1f)
                 hints.Add("Many landings need many relays: raise Build and replication speed too.");
             if (v[Spread] == 0f) hints.Add("Spread 0: no new hives in other star systems.");
-            if (v[FleetSize] > 1f && v[Capacity] <= 1f && v[Production] <= 1f)
+            if (v[FleetSize] > 1f && (v[Capacity] <= 1f || v[Production] <= 1f))
                 hints.Add("Bigger fleets need units: raise Unit capacity and Free unit production too.");
             if (v[Capacity] >= 5f || v[Production] >= 10f)
                 hints.Add("Very high unit capacity or production can lower the frame rate.");
-            if (Math.Abs(v[NewLevel] - opened[NewLevel]) > 0.001f || Math.Abs(v[NewGrowth] - opened[NewGrowth]) > 0.001f)
-                hints.Add("New hive level and head start only affect hives founded from now on.");
+            if (Math.Abs(v[NewLevel] - opened[NewLevel]) > 0.001f)
+                hints.Add("New hive level only affects hives founded from now on.");
+            if (Math.Abs(v[NewGrowth] - opened[NewGrowth]) > 0.001f)
+                hints.Add("New hive head start is only read at galaxy generation, not in-game.");
             return hints;
         }
 
@@ -394,6 +488,8 @@ namespace DarkFogTuner
             bool combat = GameMain.data.gameDesc.isCombatMode;
             content.SetActive(combat);
             noCombatText.gameObject.SetActive(!combat);
+            var root = (RectTransform)win.transform;
+            root.sizeDelta = new Vector2(root.sizeDelta.x, combat ? combatPanelHeight : 96f);
             if (!combat) return;
             syncing = true;
             for (int i = 0; i < Rows.Length; i++)
@@ -405,39 +501,48 @@ namespace DarkFogTuner
             ShowPresets();
             ShowHints();
             GameHistoryData history = GameMain.data.history;
-            summaryText.text = "Difficulty " + history.combatSettings.difficulty.ToString("0.##") + "    Metadata ×" + MetadataMultiplier(history).ToString("0.##");
+            var inv = CultureInfo.InvariantCulture;
+            float liveMeta = MetadataMultiplier(history);
+            float minMeta = Math.Min(history.minimalPropertyMultiplier, liveMeta);
+            string metaText = Math.Abs(liveMeta - minMeta) > 0.005f
+                ? "×" + minMeta.ToString("0.##", inv) + " (live ×" + liveMeta.ToString("0.##", inv) + ")"
+                : "×" + minMeta.ToString("0.##", inv);
+            summaryText.text = "Difficulty " + history.combatSettings.difficulty.ToString("0.##", inv) + "    Metadata " + metaText;
         }
 
         // Same frame and templates as PowerPlantCalc: the generator window with its contents and behaviour removed.
         static void Build()
         {
             const float Width = 582f, Height = 760f, Margin = 20f, RowsTop = -92f, RowStep = 24f, GroupGap = 9f;
-            var src = UIRoot.instance.uiGame.generatorWindow.transform;
+            var src = UIRoot.instance?.uiGame?.generatorWindow?.transform;
+            if (src == null) return;
             var buttonTpl = src.Find("ray-receiver/switch-button-1").gameObject;
             var labelTpl = src.Find("power-network-desc/desc-group/label-1").GetComponent<Text>();
             var valueTpl = src.Find("power-network-desc/desc-group/value-1").GetComponent<Text>();
             var thumbSprite = src.Find("boost-switch/thumb-rail/switch-thumb").GetComponent<Image>().sprite;
 
-            win = UnityEngine.Object.Instantiate(src.gameObject, src.parent, false);
-            win.name = "Dark Fog Settings";
-            UnityEngine.Object.DestroyImmediate(win.GetComponent<UIPowerGeneratorWindow>());
-            foreach (Transform c in win.transform) if (c.name != "panel-bg") UnityEngine.Object.Destroy(c.gameObject);
+            var built = UnityEngine.Object.Instantiate(src.gameObject, src.parent, false);
+            try
+            {
+            built.name = "Dark Fog Settings";
+            UnityEngine.Object.DestroyImmediate(built.GetComponent<UIPowerGeneratorWindow>());
+            foreach (Transform c in built.transform) if (c.name != "panel-bg") UnityEngine.Object.Destroy(c.gameObject);
             // One close button left: the box was sized for two (64 wide), so shrink it to the close button and keep its right edge.
-            var box = (RectTransform)win.transform.Find("panel-bg/btn-box");
+            var box = (RectTransform)built.transform.Find("panel-bg/btn-box");
             UnityEngine.Object.DestroyImmediate(box.Find("menu-wnd-btn").gameObject);
             // 48 wide keeps the frame's slanted left end clear of the 32-wide hover area; right edge and X stay where the game has them.
             box.sizeDelta = new Vector2(48f, box.sizeDelta.y);
             box.anchoredPosition += new Vector2(8f, 0f);
             ((RectTransform)box.Find("close-wnd-btn")).anchoredPosition = new Vector2(8f, 0f);
-            StripLocalizers(win);
-            Backdrop(win.transform.Find("panel-bg"));
-            var close = win.transform.Find("panel-bg/btn-box/close-wnd-btn").GetComponent<Button>();
+            StripLocalizers(built);
+            Backdrop(built.transform.Find("panel-bg"));
+            var close = built.transform.Find("panel-bg/btn-box/close-wnd-btn").GetComponent<Button>();
             close.onClick = new Button.ButtonClickedEvent();
-            close.onClick.AddListener(() => win.SetActive(false));
-            var title = win.transform.Find("panel-bg/title-text").GetComponent<Text>();
+            close.onClick.AddListener(ClosePanel);
+            var title = built.transform.Find("panel-bg/title-text").GetComponent<Text>();
             title.text = "Dark Fog settings";
             title.rectTransform.sizeDelta = new Vector2(400f, title.rectTransform.sizeDelta.y);
-            var root = (RectTransform)win.transform;
+            var root = (RectTransform)built.transform;
             root.anchoredPosition = new Vector2(-500f, 330f);
             root.sizeDelta = new Vector2(Width, Height);
 
@@ -493,10 +598,47 @@ namespace DarkFogTuner
             hintText.horizontalOverflow = HorizontalWrapMode.Wrap;
             hintText.fontSize = 12;
             hintText.color = Accent;
-            float height = -(y - 74f - MaxHints * HintLine) + 12f;
+            float height = combatPanelHeight = -(y - 74f - MaxHints * HintLine) + 12f;
             root.sizeDelta = new Vector2(Width, height);
             Place(area, Vector2.zero, new Vector2(Width, height));
-            win.SetActive(false);
+            ClampToCanvas(root);
+            built.SetActive(false);
+            win = built;
+            }
+            catch
+            {
+                if (built != null) UnityEngine.Object.Destroy(built);
+                throw;
+            }
+        }
+
+        static readonly Vector3[] clampCorners = new Vector3[4];
+
+        static void ClampToCanvas(RectTransform rt)
+        {
+            if (rt == null) return;
+            var screen = rt.GetComponentInParent<Canvas>()?.rootCanvas?.transform as RectTransform;
+            if (screen == null) return;
+            Rect area = screen.rect;
+            if (area.width <= 16f || area.height <= 16f) return;
+            rt.GetWorldCorners(clampCorners);
+            Vector2 min = screen.InverseTransformPoint(clampCorners[0]), max = min;
+            for (int i = 1; i < 4; i++)
+            {
+                Vector2 p = screen.InverseTransformPoint(clampCorners[i]);
+                if (p.x < min.x) min.x = p.x;
+                if (p.x > max.x) max.x = p.x;
+                if (p.y < min.y) min.y = p.y;
+                if (p.y > max.y) max.y = p.y;
+            }
+            float dx = 0f, dy = 0f;
+            if (max.x > area.xMax - 8f) dx += (area.xMax - 8f) - max.x;
+            if (min.x + dx < area.xMin + 8f) dx += (area.xMin + 8f) - (min.x + dx);
+            if (min.y < area.yMin + 8f) dy += (area.yMin + 8f) - min.y;
+            if (max.y + dy > area.yMax - 8f) dy += (area.yMax - 8f) - (max.y + dy);
+            if (dx != 0f || dy != 0f) rt.position += screen.TransformVector(new Vector2(dx, dy));
+            Vector3 local = rt.localPosition;
+            if (local.z != 0f) rt.localPosition = new Vector3(local.x, local.y, 0f);
         }
 
         // The options window's volume slider, reduced to a thin track, a Normal mark, a bar from that mark and the game's round switch thumb.
@@ -513,6 +655,7 @@ namespace DarkFogTuner
             s.minValue = 0f;
             s.maxValue = 1f;
             s.interactable = true;
+            s.navigation = new Navigation { mode = Navigation.Mode.None };
 
             var hit = s.transform.Find("col")?.GetComponent<Image>();
             if (hit != null) hit.color = Color.clear;
@@ -698,10 +841,11 @@ namespace DarkFogTuner
         [HarmonyPostfix, HarmonyPatch(typeof(EvolveData), nameof(EvolveData.GetGoundAssaultCountByWaves))]
         static void GroundCount(ref int cnt0, ref int cnt1, ref int ap0, ref int ap1)
         {
-            cnt0 = Plugin.ScaleCount(cnt0);
-            cnt1 = Plugin.ScaleCount(cnt1);
-            ap0 = Plugin.ScaleCount(ap0);
-            ap1 = Plugin.ScaleCount(ap1);
+            // Ground bases have fixed formation port limits (72 raiders, 108 rangers); requesting more stalls assembly forever.
+            cnt0 = Math.Min(72, Plugin.ScaleCount(cnt0));
+            cnt1 = Math.Min(108, Plugin.ScaleCount(cnt1));
+            ap0 = Math.Min(72, Plugin.ScaleCount(ap0));
+            ap1 = Math.Min(108, Plugin.ScaleCount(ap1));
         }
 
         [HarmonyPostfix, HarmonyPatch(typeof(EnemyDFHiveSystem), nameof(EnemyDFHiveSystem.GetLancerAssaultCountInitial))]
@@ -714,69 +858,162 @@ namespace DarkFogTuner
         [HarmonyPostfix, HarmonyPatch(typeof(EnemyDFHiveSystem), nameof(EnemyDFHiveSystem.GetLancerAssaultCountIncrement))]
         static void SpaceIncrement(ref float __result) => __result *= Plugin.FleetSizeFactor * Plugin.FleetGrowthFactor;
 
+        // Sync custom factors as soon as a save loads or starts so Import() sees the right galaxy immediately.
+        [HarmonyPostfix, HarmonyPatch(typeof(GameData), nameof(GameData.Import))]
+        [HarmonyPatch(typeof(GameData), nameof(GameData.SetForNewGame))]
+        static void SyncOnLoad(GameData __instance) => Plugin.SyncGalaxy(__instance);
+
+        // Esc closes only the panel instead of opening the pause menu.
+        [HarmonyPostfix, HarmonyPatch(typeof(VFInput), nameof(VFInput.UpdateGameStates))]
+        static void Escape()
+        {
+            if (!VFInput.escape || !Plugin.Open) return;
+            VFInput.UseEscape();
+            Plugin.ClosePanel();
+        }
+
+        // Redirect the 5 vanilla reads of gameDesc.combatSettings.{growthSpeedFactor,battleThreatFactor} to history.combatSettings
+        // so gameDesc (and thus GetClusterSeedKey() / property.dsp metadata identity) never has to be mutated.
+        [HarmonyTranspiler]
+        [HarmonyPatch(typeof(DFSCoreComponent), nameof(DFSCoreComponent.LogicTick))]
+        [HarmonyPatch(typeof(DFSCoreComponent), nameof(DFSCoreComponent.LogicTickVirtual))]
+        [HarmonyPatch(typeof(DFTinderComponent), nameof(DFTinderComponent.PrepareDispatchLogic))]
+        [HarmonyPatch(typeof(DFRelayComponent), nameof(DFRelayComponent.ArriveBase))]
+        [HarmonyPatch(typeof(DFRelayComponent), nameof(DFRelayComponent.RelaySailLogic))]
+        static IEnumerable<CodeInstruction> HistoryCombatSettings(IEnumerable<CodeInstruction> instructions, MethodBase __originalMethod)
+        {
+            var code = instructions.ToList();
+            FieldInfo gameDesc = AccessTools.Field(typeof(GameData), nameof(GameData.gameDesc));
+            FieldInfo history = AccessTools.Field(typeof(GameData), nameof(GameData.history));
+            FieldInfo descCombat = AccessTools.Field(typeof(GameDesc), nameof(GameDesc.combatSettings));
+            FieldInfo histCombat = AccessTools.Field(typeof(GameHistoryData), nameof(GameHistoryData.combatSettings));
+            FieldInfo growth = AccessTools.Field(typeof(CombatSettings), nameof(CombatSettings.growthSpeedFactor));
+            FieldInfo battle = AccessTools.Field(typeof(CombatSettings), nameof(CombatSettings.battleThreatFactor));
+            int found = 0;
+            for (int i = 0; i + 2 < code.Count; i++)
+            {
+                if (code[i].opcode == OpCodes.Ldfld && Equals(code[i].operand, gameDesc)
+                    && (code[i + 1].opcode == OpCodes.Ldflda || code[i + 1].opcode == OpCodes.Ldfld) && Equals(code[i + 1].operand, descCombat)
+                    && code[i + 2].opcode == OpCodes.Ldfld && (Equals(code[i + 2].operand, growth) || Equals(code[i + 2].operand, battle)))
+                {
+                    code[i].operand = history;
+                    code[i + 1].operand = histCombat;
+                    found++;
+                }
+            }
+            if (found != 1) throw new InvalidOperationException("DarkFogTuner: gameDesc.combatSettings read not found in " + __originalMethod.DeclaringType?.Name + "." + __originalMethod.Name + " (" + found + ")");
+            return code;
+        }
+
         [HarmonyTranspiler, HarmonyPatch(typeof(DFTinderComponent), nameof(DFTinderComponent.PrepareDispatchLogic))]
         static IEnumerable<CodeInstruction> TinderChance(IEnumerable<CodeInstruction> instructions)
         {
-            bool found = false;
+            int found = 0;
             foreach (CodeInstruction code in instructions)
             {
                 if (code.opcode == OpCodes.Ldc_R8 && (double)code.operand == 0.0625)
                 {
-                    found = true;
+                    found++;
                     yield return new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(Plugin), nameof(Plugin.SpreadChance))).WithLabels(code.labels);
                 }
                 else yield return code;
             }
-            if (!found) throw new InvalidOperationException("DarkFogTuner: tinder launch chance not found; game code changed");
+            if (found != 1) throw new InvalidOperationException("DarkFogTuner: tinder launch chance not found (" + found + "); game code changed");
         }
 
-        [ThreadStatic] static bool relaying;
-
-        // Below x1 a hive skips demand checks; above x1 it runs extra checks, each still bound by the game's relay limits.
+        // Below x1 a hive skips demand checks; above x1 RelayLimits raises the per-check dispatch cap (num17) in a single pass,
+        // avoiding stale idleRelayCount overshoot, suppression RNG distortion and repeated Debug.Log spam.
         [HarmonyPrefix, HarmonyPatch(typeof(EnemyDFHiveSystem), nameof(EnemyDFHiveSystem.DetermineRelayDemand))]
-        static bool LandingCheck() => relaying || Plugin.LandingCheckRuns(UnityEngine.Random.value);
+        static bool LandingCheck() => Plugin.LandingCheckRuns(UnityEngine.Random.value);
 
-        [HarmonyPostfix, HarmonyPatch(typeof(EnemyDFHiveSystem), nameof(EnemyDFHiveSystem.DetermineRelayDemand))]
-        static void ExtraLandings(EnemyDFHiveSystem __instance)
+        // Guard against fixed 256-slot idleRelayIds overflow on high PerPlanetFactor in large Galactic Scale systems.
+        [HarmonyPrefix, HarmonyPatch(typeof(EnemyDFHiveSystem), nameof(EnemyDFHiveSystem.AddIdleRelay))]
+        static void EnsureIdleRelayCapacity(EnemyDFHiveSystem __instance)
         {
-            if (relaying || Plugin.LandingPasses() <= 1) return;
-            relaying = true;
-            try { for (int i = 1; i < Plugin.LandingPasses(); i++) __instance.DetermineRelayDemand(); }
-            finally { relaying = false; }
+            if (__instance.idleRelayIds != null && __instance.idleRelayCount >= __instance.idleRelayIds.Length)
+                Array.Resize(ref __instance.idleRelayIds, Math.Max(256, __instance.idleRelayIds.Length * 2));
         }
 
-        // The demand (scaled by the game's max density) and the per-planet cap bound how many relays are out at once.
+        // The demand (scaled by maxDensity), the per-star planet cap, and the single-pass dispatch limit num17 = min(num13, LandingPasses()).
         [HarmonyTranspiler, HarmonyPatch(typeof(EnemyDFHiveSystem), nameof(EnemyDFHiveSystem.DetermineRelayDemand))]
         static IEnumerable<CodeInstruction> RelayLimits(IEnumerable<CodeInstruction> instructions)
         {
             var code = instructions.ToList();
-            int density = code.FindIndex(c => c.opcode == OpCodes.Ldfld && c.operand is System.Reflection.FieldInfo f && f.Name == nameof(CombatSettings.maxDensity));
+            int density = code.FindIndex(c => c.opcode == OpCodes.Ldfld && c.operand is FieldInfo f && f.Name == nameof(CombatSettings.maxDensity));
             int demand = density < 0 ? -1 : code.FindIndex(density, c => c.opcode.Name.StartsWith("stloc"));
-            int hives = code.FindIndex(c => c.opcode == OpCodes.Ldfld && c.operand is System.Reflection.FieldInfo f && f.Name == nameof(StarData.maxHiveCount));
+            int hives = code.FindIndex(c => c.opcode == OpCodes.Ldfld && c.operand is FieldInfo f && f.Name == nameof(StarData.maxHiveCount));
             int cap = hives < 0 ? -1 : code.FindIndex(hives, c => c.opcode == OpCodes.Mul);
-            if (demand < 0 || cap < 0 || cap < demand) throw new InvalidOperationException("DarkFogTuner: relay demand or planet cap not found; game code changed");
+            int neutral = cap < 0 ? -1 : code.FindIndex(cap, c => c.opcode == OpCodes.Ldfld && c.operand is FieldInfo f && f.Name == nameof(EnemyDFHiveSystem.relayNeutralizedCounter));
+            if (demand < 0 || cap < 0 || cap < demand || neutral < 0) throw new InvalidOperationException("DarkFogTuner: relay demand or planet cap not found; game code changed");
+
+            // Right before `relayNeutralizedCounter`, vanilla computes `int num17 = (num13 >= 1) ? 1 : num13;`.
+            // In Release IL `if (num13 <= 0) return;` jumps to the method's trailing ret rather than emitting an inline ret.
+            int winStart = Math.Max(cap + 1, neutral - 14);
+            MethodInfo landingPasses = AccessTools.Method(typeof(Plugin), nameof(Plugin.LandingPasses));
+            int dispatchReplaced = 0;
+            for (int i = winStart; i < neutral; i++)
+            {
+                if (code[i].opcode == OpCodes.Ldc_I4_1)
+                {
+                    code[i] = new CodeInstruction(OpCodes.Call, landingPasses).WithLabels(code[i].labels);
+                    dispatchReplaced++;
+                }
+            }
+            if (dispatchReplaced != 2)
+            {
+                string dump = string.Join("; ", Enumerable.Range(winStart, neutral - winStart).Select(k => k + ":" + code[k].opcode + "(" + code[k].operand + ")"));
+                throw new InvalidOperationException("DarkFogTuner: relay dispatch cap pattern changed (" + dispatchReplaced + ") [" + dump + "]");
+            }
+
             code.Insert(cap + 1, new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(Plugin), nameof(Plugin.ScalePlanetRelayCap))));
-            code.Insert(demand, new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(Plugin), nameof(Plugin.ScaleRelayDemand))));
+            var demandCall = new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(Plugin), nameof(Plugin.ScaleRelayDemand)));
+            demandCall.MoveLabelsFrom(code[demand]);
+            code.Insert(demand, demandCall);
             return code;
         }
 
         [ThreadStatic] static bool producing;
+        [ThreadStatic] static double spaceProdFrac, groundProdFrac;
 
-        // The game forces turboRatio to 1, so extra production has to run the replicator again; the matter is free, or a starved hive would gain nothing.
+        internal static int ExtraPasses(float factor, ref double frac)
+        {
+            if (factor <= 1f) { frac = 0.0; return 0; }
+            double extra = factor - 1.0;
+            int whole = (int)Math.Floor(extra + 1e-6);
+            double rem = extra - whole;
+            if (rem > 1e-6)
+            {
+                frac += rem;
+                if (frac >= 1.0 - 1e-9) { whole++; frac -= 1.0; }
+            }
+            return whole;
+        }
+
+        // The game forces turboRatio to 1, so extra production has to run the replicator again; matter, energy and matterConsumeStat are preserved so extra passes are truly free.
         [HarmonyPostfix, HarmonyPatch(typeof(DFSReplicatorComponent), nameof(DFSReplicatorComponent.LogicTick))]
         static void SpaceProduction(ref DFSReplicatorComponent __instance, EnemyDFHiveSystem hive, EnemyBuilderComponent[] builderPool, EAggressiveLevel agglv, float turboRatio, bool isLocal)
         {
-            if (producing || Plugin.ProductionFactor <= 1f) return;
+            float factor = Plugin.ProductionFactor;
+            if (producing || factor <= 1f || builderPool == null || __instance.builderId <= 0 || __instance.builderId >= builderPool.Length) return;
+            if (hive?.forms == null || __instance.productFormId < 0 || __instance.productFormId >= hive.forms.Length) return;
+            ref EnemyBuilderComponent builder = ref builderPool[__instance.builderId];
+            if (builder.state < 3) return;
+            EnemyFormation form = hive.forms[__instance.productFormId];
+            if (form == null || form.vacancyCount <= 0 || form.supplyBalance <= 0) return;
+            int extra = ExtraPasses(factor, ref spaceProdFrac);
+            if (extra <= 0) return;
             producing = true;
             try
             {
-                EnemyFormation form = hive.forms[__instance.productFormId];
-                ref EnemyBuilderComponent builder = ref builderPool[__instance.builderId];
-                for (int i = 1; i < Plugin.ProductionFactor && builder.state >= 3 && form.vacancyCount > 0 && form.supplyBalance > 0; i++)
+                for (int i = 0; i < extra && builder.state >= 3 && form.vacancyCount > 0 && form.supplyBalance > 0; i++)
                 {
-                    builder.matter = Math.Max(builder.matter, __instance.productSpMatter);
-                    builder.energy = Math.Max(builder.energy, __instance.productSpEnergy);
+                    int savedMatter = builder.matter, savedEnergy = builder.energy, savedStat = hive.matterConsumeStat;
+                    builder.matter = Math.Max(savedMatter, __instance.productSpMatter);
+                    builder.energy = Math.Max(savedEnergy, __instance.productSpEnergy);
                     __instance.LogicTick(hive, builderPool, agglv, turboRatio, isLocal);
+                    builder.matter = savedMatter;
+                    builder.energy = savedEnergy;
+                    hive.matterConsumeStat = savedStat;
                 }
             }
             finally { producing = false; }
@@ -785,17 +1022,26 @@ namespace DarkFogTuner
         [HarmonyPostfix, HarmonyPatch(typeof(DFGReplicatorComponent), nameof(DFGReplicatorComponent.LogicTick))]
         static void GroundProduction(ref DFGReplicatorComponent __instance, DFGBaseComponent gbase, EnemyBuilderComponent[] builderPool, EAggressiveLevel agglv, float turboRatio, bool isLocal)
         {
-            if (producing || Plugin.ProductionFactor <= 1f) return;
+            float factor = Plugin.ProductionFactor;
+            if (producing || factor <= 1f || builderPool == null || __instance.builderId <= 0 || __instance.builderId >= builderPool.Length) return;
+            if (gbase?.forms == null || __instance.productFormId < 0 || __instance.productFormId >= gbase.forms.Length) return;
+            ref EnemyBuilderComponent builder = ref builderPool[__instance.builderId];
+            if (builder.state < 3) return;
+            EnemyFormation form = gbase.forms[__instance.productFormId];
+            if (form == null || form.vacancyCount <= 0 || form.supplyBalance <= 0) return;
+            int extra = ExtraPasses(factor, ref groundProdFrac);
+            if (extra <= 0) return;
             producing = true;
             try
             {
-                EnemyFormation form = gbase.forms[__instance.productFormId];
-                ref EnemyBuilderComponent builder = ref builderPool[__instance.builderId];
-                for (int i = 1; i < Plugin.ProductionFactor && builder.state >= 3 && form.vacancyCount > 0 && form.supplyBalance > 0; i++)
+                for (int i = 0; i < extra && builder.state >= 3 && form.vacancyCount > 0 && form.supplyBalance > 0; i++)
                 {
-                    builder.matter = Math.Max(builder.matter, __instance.productSpMatter);
-                    builder.energy = Math.Max(builder.energy, __instance.productSpEnergy);
+                    int savedMatter = builder.matter, savedEnergy = builder.energy;
+                    builder.matter = Math.Max(savedMatter, __instance.productSpMatter);
+                    builder.energy = Math.Max(savedEnergy, __instance.productSpEnergy);
                     __instance.LogicTick(gbase, builderPool, agglv, turboRatio, isLocal);
+                    builder.matter = savedMatter;
+                    builder.energy = savedEnergy;
                 }
             }
             finally { producing = false; }
@@ -805,8 +1051,8 @@ namespace DarkFogTuner
         [HarmonyPostfix, HarmonyPatch(typeof(EnemyDFHiveSystem), nameof(EnemyDFHiveSystem.CalcFormsSupply))]
         static void SpaceSupply(EnemyDFHiveSystem __instance)
         {
-            if (!__instance.realized) return;
-            foreach (EnemyFormation form in __instance.forms) form.supply = Plugin.ScaleSupply(form.supply);
+            if (!__instance.realized || __instance.forms == null) return;
+            foreach (EnemyFormation form in __instance.forms) form.supply = Plugin.ScaleSupply(form.supply, form.portCount);
         }
 
         [HarmonyPostfix, HarmonyPatch(typeof(EnemyDFGroundSystem), nameof(EnemyDFGroundSystem.CalcFormsSupply))]
@@ -814,8 +1060,8 @@ namespace DarkFogTuner
         {
             DFGBaseComponent[] bases = __instance.bases.buffer;
             for (int i = 1; i < __instance.bases.cursor; i++)
-                if (bases[i] != null && bases[i].id == i)
-                    foreach (EnemyFormation form in bases[i].forms) form.supply = Plugin.ScaleSupply(form.supply);
+                if (bases[i] != null && bases[i].id == i && bases[i].forms != null)
+                    foreach (EnemyFormation form in bases[i].forms) form.supply = Plugin.ScaleSupply(form.supply, form.portCount);
         }
 
         [HarmonyTranspiler, HarmonyPatch(typeof(EnemyDFHiveSystem), nameof(EnemyDFHiveSystem.AssaultingWavesDetermineAI))]
@@ -834,30 +1080,105 @@ namespace DarkFogTuner
             if (found != 2) throw new InvalidOperationException("DarkFogTuner: space fleet cap not found; game code changed");
         }
 
-        [HarmonyPrefix, HarmonyPatch(typeof(SkillSystem), nameof(SkillSystem.DamageObject))]
-        static void DamageSpace(ref int damage, ref SkillTarget target, ref SkillTarget caster) => damage = Plugin.ScaleDamage(damage, target.type, caster.type);
+        [ThreadStatic] static int expDamage;
 
-        [HarmonyPrefix, HarmonyPatch(typeof(SkillSystem), nameof(SkillSystem.DamageGroundObjectByLocalCaster))]
-        static void DamageGroundLocal(ref int damage, ref SkillTargetLocal target, ref SkillTargetLocal caster) => damage = Plugin.ScaleDamage(damage, target.type, caster.type);
+        public static int CaptureAndScaleEnemyDamage(int postArmorDamage)
+        {
+            if (Plugin.EnemyHealthFactor == 1f || postArmorDamage <= 0) { expDamage = 0; return postArmorDamage; }
+            expDamage = postArmorDamage;
+            return Plugin.ScaleDamage(postArmorDamage, ETargetType.Enemy, ETargetType.None);
+        }
 
-        [HarmonyPrefix, HarmonyPatch(typeof(SkillSystem), nameof(SkillSystem.DamageGroundObjectByRemoteCaster))]
-        static void DamageGroundRemote(ref int damage, ref SkillTargetLocal target, ref SkillTarget caster) => damage = Plugin.ScaleDamage(damage, target.type, caster.type);
+        // Scale enemy-inflicted damage in Prefix; enemy durability is scaled post-armor via transpiler so armor, floor, forecast and EXP stay accurate.
+        [HarmonyPrefix, HarmonyAfter("com.ckcz123.DSP_Battle"), HarmonyPatch(typeof(SkillSystem), nameof(SkillSystem.DamageObject))]
+        static void DamageSpace(ref int damage, ref SkillTarget target, ref SkillTarget caster)
+        {
+            if (target.type != ETargetType.Enemy) damage = Plugin.ScaleDamage(damage, target.type, caster.type);
+        }
 
-        // Turrets stop firing at targets they expect to die, so the forecast must match the real hit.
+        [HarmonyPrefix, HarmonyAfter("com.ckcz123.DSP_Battle"), HarmonyPatch(typeof(SkillSystem), nameof(SkillSystem.DamageGroundObjectByLocalCaster))]
+        static void DamageGroundLocal(ref int damage, ref SkillTargetLocal target, ref SkillTargetLocal caster)
+        {
+            if (target.type != ETargetType.Enemy) damage = Plugin.ScaleDamage(damage, target.type, caster.type);
+        }
+
+        [HarmonyPrefix, HarmonyAfter("com.ckcz123.DSP_Battle"), HarmonyPatch(typeof(SkillSystem), nameof(SkillSystem.DamageGroundObjectByRemoteCaster))]
+        static void DamageGroundRemote(ref int damage, ref SkillTargetLocal target, ref SkillTarget caster)
+        {
+            if (target.type != ETargetType.Enemy) damage = Plugin.ScaleDamage(damage, target.type, caster.type);
+        }
+
+        [HarmonyTranspiler, HarmonyPatch(typeof(SkillSystem), nameof(SkillSystem.DamageObject))]
+        static IEnumerable<CodeInstruction> DamageSpaceEnemy(IEnumerable<CodeInstruction> instructions) => InjectPostArmorEnemyScale(instructions, 1, nameof(SkillSystem.DamageObject));
+
+        [HarmonyTranspiler, HarmonyPatch(typeof(SkillSystem), nameof(SkillSystem.DamageGroundObjectByLocalCaster))]
+        static IEnumerable<CodeInstruction> DamageGroundLocalEnemy(IEnumerable<CodeInstruction> instructions) => InjectPostArmorEnemyScale(instructions, 2, nameof(SkillSystem.DamageGroundObjectByLocalCaster));
+
+        [HarmonyTranspiler, HarmonyPatch(typeof(SkillSystem), nameof(SkillSystem.DamageGroundObjectByRemoteCaster))]
+        static IEnumerable<CodeInstruction> DamageGroundRemoteEnemy(IEnumerable<CodeInstruction> instructions) => InjectPostArmorEnemyScale(instructions, 2, nameof(SkillSystem.DamageGroundObjectByRemoteCaster));
+
+        static IEnumerable<CodeInstruction> InjectPostArmorEnemyScale(IEnumerable<CodeInstruction> instructions, int damageArg, string methodName)
+        {
+            var code = instructions.ToList();
+            int floorIdx = -1;
+            for (int i = 0; i + 2 < code.Count; i++)
+            {
+                if (code[i].LoadsConstant(100) && code[i + 2].opcode == OpCodes.Div) { floorIdx = i; break; }
+            }
+            FieldInfo combatStatId = AccessTools.Field(typeof(EnemyData), nameof(EnemyData.combatStatId));
+            int statIdx = floorIdx < 0 ? -1 : code.FindIndex(floorIdx, c => c.opcode == OpCodes.Ldfld && Equals(c.operand, combatStatId));
+            if (statIdx < 0) throw new InvalidOperationException("DarkFogTuner: post-armor enemy damage anchor not found in " + methodName);
+            // Stack holds `ref EnemyData` right before `ldfld EnemyData::combatStatId`; ldarg/call/starg is stack-neutral.
+            var insert = new[]
+            {
+                new CodeInstruction(OpCodes.Ldarg, damageArg),
+                new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(Patches), nameof(CaptureAndScaleEnemyDamage))),
+                new CodeInstruction(OpCodes.Starg, damageArg),
+            };
+            insert[0].MoveLabelsFrom(code[statIdx]);
+            code.InsertRange(statIdx, insert);
+            return code;
+        }
+
+        [HarmonyFinalizer]
+        [HarmonyPatch(typeof(SkillSystem), nameof(SkillSystem.DamageObject))]
+        [HarmonyPatch(typeof(SkillSystem), nameof(SkillSystem.DamageGroundObjectByLocalCaster))]
+        [HarmonyPatch(typeof(SkillSystem), nameof(SkillSystem.DamageGroundObjectByRemoteCaster))]
+        static void ClearExpDamage() => expDamage = 0;
+
+        [HarmonyPrefix]
+        [HarmonyPatch(typeof(SkillSystem), nameof(SkillSystem.AddSpaceEnemyExp))]
+        [HarmonyPatch(typeof(SkillSystem), nameof(SkillSystem.AddGroundEnemyExp))]
+        static void RestoreEnemyExp(ref float damage)
+        {
+            if (expDamage > 0) { damage = expDamage; expDamage = 0; }
+        }
+
+        // Turrets stop firing at targets they expect to die, so the forecast matches the post-armor real hit exactly.
         [HarmonyPostfix, HarmonyPatch(typeof(SkillSystem), nameof(SkillSystem.CalculateDamageIncoming))]
         static void DamageForecast(ref int __result, ref SkillTarget target)
         {
             if (target.type == ETargetType.Enemy) __result = Plugin.ScaleDamage(__result, ETargetType.Enemy, ETargetType.None);
         }
 
+        // Mecha personal energy shield resists enemy damage before DamageObject / DamageGroundObjectBy*.
+        [HarmonyPrefix, HarmonyPatch(typeof(SkillSystem), nameof(SkillSystem.MechaEnergyShieldResist), new[] { typeof(SkillTarget), typeof(int) }, new[] { ArgumentType.Normal, ArgumentType.Ref })]
+        static void MechaShieldSpaceHit(ref int damage) => damage = Plugin.ScaleDamage(damage, ETargetType.Player, ETargetType.Enemy);
+
+        [HarmonyPostfix, HarmonyPatch(typeof(SkillSystem), nameof(SkillSystem.MechaEnergyShieldResist), new[] { typeof(SkillTarget), typeof(int) }, new[] { ArgumentType.Normal, ArgumentType.Ref })]
+        static void MechaShieldSpaceRemainder(ref int damage) => damage = Plugin.UnscaleEnemyDamage(damage);
+
+        [HarmonyPrefix, HarmonyPatch(typeof(SkillSystem), nameof(SkillSystem.MechaEnergyShieldResist), new[] { typeof(SkillTargetLocal), typeof(int), typeof(int) }, new[] { ArgumentType.Normal, ArgumentType.Normal, ArgumentType.Ref })]
+        static void MechaShieldGroundHit(ref int damage) => damage = Plugin.ScaleDamage(damage, ETargetType.Player, ETargetType.Enemy);
+
+        [HarmonyPostfix, HarmonyPatch(typeof(SkillSystem), nameof(SkillSystem.MechaEnergyShieldResist), new[] { typeof(SkillTargetLocal), typeof(int), typeof(int) }, new[] { ArgumentType.Normal, ArgumentType.Normal, ArgumentType.Ref })]
+        static void MechaShieldGroundRemainder(ref int damage) => damage = Plugin.UnscaleEnemyDamage(damage);
+
         // Only enemy shots reach the planetary shield. It pays the scaled hit; what passes through is unscaled again, because DamageObject scales it next.
         [HarmonyPrefix, HarmonyPatch(typeof(PlanetATField), nameof(PlanetATField.TakeDamage))]
         static void ShieldHit(ref int damage) => damage = Plugin.ScaleDamage(damage, ETargetType.None, ETargetType.Enemy);
 
         [HarmonyPostfix, HarmonyPatch(typeof(PlanetATField), nameof(PlanetATField.TakeDamage))]
-        static void ShieldRemainder(ref int __result)
-        {
-            if (Plugin.EnemyDamageFactor != 1f) __result = (int)(__result / (double)Plugin.EnemyDamageFactor);
-        }
+        static void ShieldRemainder(ref int __result) => __result = Plugin.UnscaleEnemyDamage(__result);
     }
 }

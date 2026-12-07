@@ -6,6 +6,8 @@ Her kaydırıcıda Normal değerini gösteren bir işaret vardır. Çubuk bu iş
 
 Kaydırıcıların altındaki turuncu ipuçları, siz sürüklerken ayarların birbirinden ne beklediğini söyler; örneğin daha çok kara üssü inişi için yayılma ve inşa hızının da artması gerektiğini.
 
+[English documentation](https://github.com/darkenb/DarkFogTuner/blob/main/README.md)
+
 | Ayar | Aralık | Ne yapar |
 |---|---|---|
 | Saldırganlık | Kukla - Öfkeli | Oyunun altı kademesi |
@@ -20,9 +22,10 @@ Kaydırıcıların altındaki turuncu ipuçları, siz sürüklerken ayarların b
 | Savaştan deneyim | ×0,01 - ×20 | Oyunun deneyim çarpanı |
 | Birim kapasitesi | ×1 - ×20 | Kovan veya üssün tutabileceği birim sayısı. Uzay saldırısı tavanını da 1440'a kadar yükseltir |
 | Bedava birim üretimi | ×1 - ×50 | Tik başına ek üretim turu; kovandan madde veya enerji harcamaz |
-| Düşman hasarı | ×0,1 - ×100 | Binalara, mekaya ve gezegen kalkanlarına verilen hasar |
-| Düşman dayanıklılığı | ×0,1 - ×100 | Kara Sis birim ve yapılarının aldığı hasarı böler. 30. seviyenin üstüne eklenir |
-| Yeni kovan seviyesi, başlangıç avantajı | 0 - 30, 0 - 4 | Yalnız bundan sonra kurulan kovanlar |
+| Düşman hasarı | ×0,1 - ×100 | Binalara, dron/filolara, mekaya, kişisel enerji kalkanına ve gezegen kalkanlarına verilen hasar |
+| Düşman dayanıklılığı | ×0,1 - ×100 | Kara Sis birim ve yapılarının zırh sonrası aldığı hasarı böler (düşman EXP'sini bozmaz). 30. seviyenin üstüne eklenir |
+| Yeni kovan seviyesi | 0 - 30 | Yalnız bundan sonra kurulan kovanların başlangıç seviyesi |
+| Yeni kovan başlangıç avantajı | 0 - 4 | Vanilla galaksi üretim ayarı (oyun içi yeni kurulan kovanlar tarafından okunmaz) |
 | Tehdit seviyesi | %0 - %100 | Kaydırıcıyı bıraktığınızda bütün kovanların ve yer üslerinin saldırı göstergesini bir kez bu değere getirir; %100 saldırıları başlatır. En yüksek göstergeyi gösterir. Saklanmaz; Pasif ve altı seviyeler yine saldırmaz |
 
 Oyunun kendi ayarları kayıt dosyasında saklanır. Saldırı sıklığı, filo büyüklüğü, filo büyümesi, yayılma, kara üssü inişi ve gezegen başı sınırı, birim kapasitesi, üretim, düşman hasarı ve dayanıklılığı ise config dosyasında galaksi başına saklanır; aynı galaksinin kayıtları bu değerleri paylaşır.
@@ -39,4 +42,4 @@ Bu modla birlikte yükleme, kaydetme ve uzay saldırıları sorunsuz çalışır
 - Kara üsleri yalnız aynı yıldız sistemindeki kovanlardan gelir. Kovanı olmayan sistemlerin gezegenleri, oraya bir tohum kovan kurana kadar boş kalır; bu yüzden yayılmayı da artırın. Galactic Scale'in çok sayıda yıldızında sistemlerin çoğu kovansız başlar.
 - İniş için boşta relay gerekir: kovan bunları inşa hızıyla üretir, çok yüksek iniş değerlerinde relay tükenir.
 - Zorluğu düşürmek oyunun kendi değişikliği gibi kaydedilir, yani meta veri ulaşılan en düşük değere göre hesaplanır. Oyunun kendi değişikliğinden farklı olarak meta veri bedeli alınmaz.
-- İnşa hızı ve savaş tehdidi kayıttaki oyun tanımına da yazılır. Çok oyunculu için yapılmadı. Mod kaldırılırsa kayıttaki oyun ayarları kalır; saldırı eşikleri her kovanın bir sonraki saldırısından sonra normale döner.
+- `gameDesc.combatSettings` değiştirilmez (kayıt seed anahtarı ve meta veri küme kimliği korunur). Çok oyunculu için yapılmadı. Mod kaldırılırsa kayıttaki oyun ayarları kalır; saldırı eşikleri her kovanın bir sonraki saldırısından sonra normale döner.
