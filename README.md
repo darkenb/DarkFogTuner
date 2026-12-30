@@ -1,6 +1,8 @@
 # DarkFogTuner
 
-Change Dark Fog difficulty while playing, in the game's own window style. The panel is available only in a running game, not in the Esc menu or on the main menu. Press `Ctrl+Shift+K` in a game to open the panel, move a slider, release the mouse and it applies. The Easy, Normal, Hard and Extreme buttons set everything at once. The hotkey is in `BepInEx/config/bug.dsp.darkfogtuner.cfg`.
+Change Dark Fog difficulty while playing, in the game's own window style. The panel is available only in a running game, not in the Esc menu or on the main menu. Press `Ctrl+Shift+K` in a game to open the panel, move a slider, release the mouse and it applies. The Easy, Normal, Hard and Extreme buttons set everything at once. The panel has English, Chinese and Turkish texts (EN / 中文 / TR buttons). The hotkey is in `BepInEx/config/bug.dsp.darkfogtuner.cfg`.
+
+**Your own profiles:** type a name and click **Save profile** to keep the current settings, up to four. Each profile gets a button that applies it, in any save and galaxy. Saving under an existing name replaces that profile; **Delete profile** removes the one named in the field. The threat level is not saved, because it is a one-time action.
 
 Each slider has a mark at the Normal value. A bar runs from that mark: orange means harder than Normal, blue means easier. Values at Normal are dimmed, and the button of the preset you are on is highlighted.
 

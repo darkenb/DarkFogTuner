@@ -10,13 +10,13 @@ using System.Reflection.Emit;
 using UnityEngine;
 using UnityEngine.UI;
 
-[assembly: AssemblyVersion("1.4.1.0")]
-[assembly: AssemblyFileVersion("1.4.1.0")]
-[assembly: AssemblyInformationalVersion("1.4.1")]
+[assembly: AssemblyVersion("1.5.0.0")]
+[assembly: AssemblyFileVersion("1.5.0.0")]
+[assembly: AssemblyInformationalVersion("1.5.0")]
 
 namespace DarkFogTuner
 {
-    [BepInPlugin("bug.dsp.darkfogtuner", "DarkFogTuner", "1.4.1")]
+    [BepInPlugin("bug.dsp.darkfogtuner", "DarkFogTuner", "1.5.0")]
     public class Plugin : BaseUnityPlugin
     {
         const int Aggression = 0, Frequency = 1, FleetSize = 2, FleetGrowth = 3, Spread = 4, Landing = 5, PerPlanet = 6, Growth = 7, PowerThreat = 8, BattleThreat = 9, BattleExp = 10, Capacity = 11, Production = 12, EnemyDamage = 13, EnemyHealth = 14, NewLevel = 15, NewGrowth = 16, Threat = 17;
@@ -73,10 +73,11 @@ namespace DarkFogTuner
 
         static Harmony harmony;
         static ConfigEntry<KeyboardShortcut> hotkey;
+        static ConfigEntry<Language> language;
         static ConfigFile config;
         static long galaxy = NoGalaxy;
         static bool dirty, threatDirty, syncing;
-        static float combatPanelHeight = 719f;
+        static float combatPanelHeight = 719f, hintsTop = 719f;  // the second: without hints
         static readonly Func<GameHistoryData, float> metadataGetter = BuildMetadataGetter();
         static readonly float[] draft = new float[Rows.Length];
         // The values when the panel opened: the new hive rows are the game's own settings, so their hint compares against these, not Normal.
@@ -92,10 +93,20 @@ namespace DarkFogTuner
         static readonly Image[] deviations = new Image[Rows.Length];
         static readonly UIButton[] presetButtons = new UIButton[Presets.Length];
 
+        // The player's own presets: shared by every galaxy, one config line each.
+        public const int ProfileSlots = 4;
+        static readonly ConfigEntry<string>[] profiles = new ConfigEntry<string>[ProfileSlots];
+        static readonly UIButton[] profileButtons = new UIButton[ProfileSlots];
+        static InputField profileName;
+
         void Awake()
         {
             config = Config;
             hotkey = Config.Bind("General", "Hotkey", new KeyboardShortcut(KeyCode.K, KeyCode.LeftControl, KeyCode.LeftShift), "Opens and closes the panel.");
+            language = Config.Bind("General", "Language", Language.English, "Language of the panel; also chosen in the panel.");
+            Lang.Current = language.Value;
+            for (int i = 0; i < ProfileSlots; i++)
+                profiles[i] = Config.Bind("Profiles", "Profile " + (i + 1), "", "Your own preset, saved from the panel: name=values in the panel's order. Empty: free.");
             harmony = new Harmony("bug.dsp.darkfogtuner");
             harmony.PatchAll(typeof(Patches));
         }
@@ -414,6 +425,71 @@ namespace DarkFogTuner
         // Where a row's slider sits at that value. Log ranges differ per row, so positions only compare against this mark.
         public static float Origin(int i) => ToSlider(Rows[i].Min, Rows[i].Max, Rows[i].Log, NormalValue(i));
 
+        public static string FormatProfile(string name, float[] values) =>
+            name + "=" + string.Join(";", values.Select((v, i) => i == Threat || i == Aggression && v < 0f ? "" : v.ToString("R", CultureInfo.InvariantCulture)).ToArray());  // threat is a one-time action, not a setting
+
+        // Values outside a row's range are pulled in; empty or unreadable ones keep the current setting (NaN). Null: no profile.
+        public static float[] ParseProfile(string text, out string name)
+        {
+            int eq = (text ?? "").LastIndexOf('=');
+            name = eq > 0 ? text.Substring(0, eq).Trim() : "";
+            if (name.Length == 0) return null;
+            string[] parts = text.Substring(eq + 1).Split(';');
+            var values = new float[Rows.Length];
+            for (int i = 0; i < values.Length; i++)
+            {
+                values[i] = float.NaN;
+                if (i == Threat || i >= parts.Length || !float.TryParse(parts[i], NumberStyles.Float, CultureInfo.InvariantCulture, out float v) || float.IsNaN(v)) continue;
+                v = Clamp(v, Rows[i].ZeroAtLeft ? 0f : Rows[i].Min, Rows[i].Max);
+                values[i] = Rows[i].Whole ? (float)Math.Round(v) : v;
+            }
+            return values;
+        }
+
+        // The slot that holds this name, else the first free one; -1 when all are taken by other names.
+        public static int ProfileSlot(string[] stored, string name, bool orFree)
+        {
+            int free = -1;
+            for (int i = stored.Length - 1; i >= 0; i--)
+            {
+                bool used = ParseProfile(stored[i], out string n) != null;
+                if (used && string.Equals(n, name, StringComparison.OrdinalIgnoreCase)) return i;
+                if (!used) free = i;
+            }
+            return orFree ? free : -1;
+        }
+
+        static string[] StoredProfiles => profiles.Select(p => p.Value).ToArray();
+
+        static void SaveProfile()
+        {
+            string name = profileName.text.Trim();
+            if (name.Length == 0) { UIRealtimeTip.Popup(Lang.T("Type a name for the profile first.")); return; }
+            int slot = ProfileSlot(StoredProfiles, name, true);
+            if (slot < 0) { UIRealtimeTip.Popup(Lang.F("All {0} profiles are in use: delete one, or save under one of their names.", ProfileSlots)); return; }
+            profiles[slot].Value = FormatProfile(name, draft);
+            ShowPresets();
+            UIRealtimeTip.Popup(Lang.F("Profile saved: {0}", name));
+        }
+
+        static void DeleteProfile()
+        {
+            string name = profileName.text.Trim();
+            int slot = ProfileSlot(StoredProfiles, name, false);
+            if (slot < 0) { UIRealtimeTip.Popup(Lang.T("Click a profile, or type its name, to choose which one to delete.")); return; }
+            profiles[slot].Value = "";
+            profileName.text = "";
+            ShowPresets();
+            UIRealtimeTip.Popup(Lang.F("Profile deleted: {0}", name));
+        }
+
+        static void UseValues(float[] values)
+        {
+            for (int i = 0; i < draft.Length; i++)
+                if (!float.IsNaN(values[i])) SetDraft(i, values[i]);
+            ShowDraft();
+        }
+
         static void SetDraft(int i, float value)
         {
             draft[i] = value;
@@ -425,7 +501,7 @@ namespace DarkFogTuner
         {
             var inv = CultureInfo.InvariantCulture;
             Row row = Rows[i];
-            return i == Aggression ? (draft[i] >= 0 ? AggressionNames[(int)draft[i]] : "?") : i == Threat ? draft[i].ToString("0", inv) + "%" : row.Whole ? draft[i].ToString("0", inv) : "×" + draft[i].ToString("0.###", inv);
+            return i == Aggression ? (draft[i] >= 0 ? Lang.T(AggressionNames[(int)draft[i]]) : "?") : i == Threat ? draft[i].ToString("0", inv) + "%" : row.Whole ? draft[i].ToString("0", inv) : "×" + draft[i].ToString("0.###", inv);
         }
 
         // Every row reads "higher is harder", so the bar's side and colour say which way a setting left Normal.
@@ -475,12 +551,24 @@ namespace DarkFogTuner
         static void ShowHints()
         {
             List<string> hints = Hints(draft, opened);
-            hintText.text = string.Join("\n", hints.Take(MaxHints).Select(h => "• " + h).ToArray());
+            hintText.text = string.Join("\n", hints.Take(MaxHints).Select(h => "• " + Lang.T(h)).ToArray());
+            // The panel is as tall as its hints need.
+            combatPanelHeight = hintsTop + (hints.Count == 0 ? 0f : Mathf.Ceil(hintText.preferredHeight) + 8f);
+            var root = (RectTransform)win.transform;
+            root.sizeDelta = new Vector2(root.sizeDelta.x, combatPanelHeight);
         }
 
         static void ShowPresets()
         {
             for (int p = 0; p < Presets.Length; p++) presetButtons[p].highlighted = Matches(Presets[p].Value, draft);
+            for (int p = 0; p < ProfileSlots; p++)
+            {
+                float[] values = ParseProfile(profiles[p].Value, out string name);
+                profileButtons[p].gameObject.SetActive(values != null);
+                if (values == null) continue;
+                profileButtons[p].GetComponentInChildren<Text>().text = name;
+                profileButtons[p].highlighted = Matches(values, draft);
+            }
         }
 
         static void ShowDraft()
@@ -489,7 +577,7 @@ namespace DarkFogTuner
             content.SetActive(combat);
             noCombatText.gameObject.SetActive(!combat);
             var root = (RectTransform)win.transform;
-            root.sizeDelta = new Vector2(root.sizeDelta.x, combat ? combatPanelHeight : 96f);
+            root.sizeDelta = new Vector2(root.sizeDelta.x, combat ? combatPanelHeight : 112f);
             if (!combat) return;
             syncing = true;
             for (int i = 0; i < Rows.Length; i++)
@@ -504,16 +592,32 @@ namespace DarkFogTuner
             var inv = CultureInfo.InvariantCulture;
             float liveMeta = MetadataMultiplier(history);
             float minMeta = Math.Min(history.minimalPropertyMultiplier, liveMeta);
-            string metaText = Math.Abs(liveMeta - minMeta) > 0.005f
-                ? "×" + minMeta.ToString("0.##", inv) + " (live ×" + liveMeta.ToString("0.##", inv) + ")"
-                : "×" + minMeta.ToString("0.##", inv);
-            summaryText.text = "Difficulty " + history.combatSettings.difficulty.ToString("0.##", inv) + "    Metadata " + metaText;
+            summaryText.text = Lang.F(Math.Abs(liveMeta - minMeta) > 0.005f ? "Difficulty {0}    Metadata ×{1} (live ×{2})" : "Difficulty {0}    Metadata ×{1}",
+                history.combatSettings.difficulty.ToString("0.##", inv), minMeta.ToString("0.##", inv), liveMeta.ToString("0.##", inv));
+        }
+
+        // Builds the panel anew in the other language, where it stands and with what is set and typed in it.
+        static void SetLanguage(Language l)
+        {
+            if (l == Lang.Current) return;
+            language.Value = Lang.Current = l;
+            var old = win;
+            Vector2 at = ((RectTransform)old.transform).anchoredPosition;
+            string typed = profileName.text;
+            Build();
+            UnityEngine.Object.Destroy(old);
+            ((RectTransform)win.transform).anchoredPosition = at;
+            profileName.text = typed;
+            win.SetActive(true);
+            win.transform.SetAsLastSibling();
+            ShowDraft();
+            ClampToCanvas((RectTransform)win.transform);
         }
 
         // Same frame and templates as PowerPlantCalc: the generator window with its contents and behaviour removed.
         static void Build()
         {
-            const float Width = 582f, Height = 760f, Margin = 20f, RowsTop = -92f, RowStep = 24f, GroupGap = 9f;
+            const float Width = 610f, Height = 760f, Margin = 34f, LanguageTop = -58f, Top = LanguageTop - 32f, RowsTop = Top - 114f, RowStep = 24f, GroupGap = 9f;
             var src = UIRoot.instance?.uiGame?.generatorWindow?.transform;
             if (src == null) return;
             var buttonTpl = src.Find("ray-receiver/switch-button-1").gameObject;
@@ -540,13 +644,19 @@ namespace DarkFogTuner
             close.onClick = new Button.ButtonClickedEvent();
             close.onClick.AddListener(ClosePanel);
             var title = built.transform.Find("panel-bg/title-text").GetComponent<Text>();
-            title.text = "Dark Fog settings";
+            title.text = Lang.T("Dark Fog settings");
             title.rectTransform.sizeDelta = new Vector2(400f, title.rectTransform.sizeDelta.y);
             var root = (RectTransform)built.transform;
             root.anchoredPosition = new Vector2(-500f, 330f);
             root.sizeDelta = new Vector2(Width, Height);
 
-            noCombatText = NewText(labelTpl, root, new Vector2(Margin, -50f), new Vector2(Width - 2 * Margin, 20f), TextAnchor.MiddleLeft, "This save has no combat mode.");
+            noCombatText = NewText(labelTpl, root, new Vector2(Margin, LanguageTop - 2f), new Vector2(Width - 2 * Margin - 160f, 20f), TextAnchor.MiddleLeft, Lang.T("This save has no combat mode."));
+            var languages = new[] { "EN", "中文", "TR" };
+            for (int i = 0; i < languages.Length; i++)
+            {
+                var l = (Language)i;
+                NewButton(buttonTpl, root, new Vector2(Width - Margin - 146f + i * 50f, LanguageTop), new Vector2(46f, 24f), languages[i], () => SetLanguage(l)).highlighted = l == Lang.Current;
+            }
             content = new GameObject("content", typeof(RectTransform));
             var area = (RectTransform)content.transform;
             area.SetParent(root, false);
@@ -555,14 +665,24 @@ namespace DarkFogTuner
             for (int p = 0; p < Presets.Length; p++)
             {
                 float[] values = Presets[p].Value;
-                presetButtons[p] = NewButton(buttonTpl, area, new Vector2(Margin + p * 136f, -50f), new Vector2(134f, 28f), Presets[p].Key, () =>
+                presetButtons[p] = NewButton(buttonTpl, area, new Vector2(Margin + p * 136f, Top), new Vector2(134f, 28f), Lang.T(Presets[p].Key), () => UseValues(values));
+            }
+            // Own presets: name, save and delete, then one button per saved profile.
+            profileName = NewField(valueTpl, area, new Vector2(Margin, Top - 34f), new Vector2(270f, 28f));
+            NewButton(buttonTpl, area, new Vector2(Margin + 272f, Top - 34f), new Vector2(134f, 28f), Lang.T("Save profile"), SaveProfile);
+            NewButton(buttonTpl, area, new Vector2(Margin + 408f, Top - 34f), new Vector2(134f, 28f), Lang.T("Delete profile"), DeleteProfile);
+            for (int p = 0; p < ProfileSlots; p++)
+            {
+                int slot = p;
+                profileButtons[p] = NewButton(buttonTpl, area, new Vector2(Margin + p * 136f, Top - 68f), new Vector2(134f, 28f), "", () =>
                 {
-                    for (int i = 0; i < draft.Length; i++)
-                        if (!float.IsNaN(values[i])) SetDraft(i, values[i]);
-                    ShowDraft();
+                    float[] values = ParseProfile(profiles[slot].Value, out string name);
+                    if (values == null) return;
+                    profileName.text = name;
+                    UseValues(values);
                 });
             }
-            Card(area, new Vector2(12f, RowsTop + 8f), new Vector2(Width - 24f, Rows.Length * RowStep + GroupStarts.Length * GroupGap + 12f), Well);
+            Card(area, new Vector2(Margin - 8f, RowsTop + 8f), new Vector2(Width - 2 * Margin + 16f, Rows.Length * RowStep + GroupStarts.Length * GroupGap + 12f), Well);
             float y = RowsTop;
             for (int r = 0; r < Rows.Length; r++)
             {
@@ -573,9 +693,9 @@ namespace DarkFogTuner
                     y -= GroupGap;
                     Card(area, new Vector2(Margin, y + 7f), new Vector2(Width - 2 * Margin, 1f), Line);
                 }
-                NewText(labelTpl, area, new Vector2(Margin, y), new Vector2(190f, 20f), TextAnchor.MiddleLeft, row.Name);
-                sliders[i] = NewSlider(i, thumbSprite, area, new Vector2(214f, y), new Vector2(256f, 20f));
-                valueTexts[i] = NewText(valueTpl, area, new Vector2(474f, y), new Vector2(Width - Margin - 474f, 20f), TextAnchor.MiddleRight, "");
+                NewText(labelTpl, area, new Vector2(Margin, y), new Vector2(190f, 20f), TextAnchor.MiddleLeft, Lang.T(row.Name));
+                sliders[i] = NewSlider(i, thumbSprite, area, new Vector2(Margin + 194f, y), new Vector2(256f, 20f));
+                valueTexts[i] = NewText(valueTpl, area, new Vector2(Margin + 454f, y), new Vector2(Width - 2 * Margin - 454f, 20f), TextAnchor.MiddleRight, "");
                 y -= RowStep;
                 sliders[i].onValueChanged.AddListener(t =>
                 {
@@ -589,16 +709,16 @@ namespace DarkFogTuner
             summaryText = NewText(valueTpl, area, new Vector2(Margin, y - 12f), new Vector2(Width - 2 * Margin, 24f), TextAnchor.MiddleLeft, "");
             summaryText.color = Ink;
             summaryText.fontSize = 16;
-            var note = NewText(labelTpl, area, new Vector2(Margin, y - 38f), new Vector2(Width - 2 * Margin, 34f), TextAnchor.UpperLeft, "Applies when you release the mouse. Threat level fills every attack meter once; 100% starts attacks. Hive count and starting hives are fixed at new game.");
+            var note = NewText(labelTpl, area, new Vector2(Margin, y - 38f), new Vector2(Width - 2 * Margin, 34f), TextAnchor.UpperLeft, Lang.T("Applies when you release the mouse. Threat level fills every attack meter once; 100% starts attacks. Hive count and starting hives are fixed at new game."));
             note.horizontalOverflow = HorizontalWrapMode.Wrap;
             note.fontSize = 12;
             // Hints follow the sliders as they move, before the change is applied.
-            const float HintLine = 16f;
-            hintText = NewText(labelTpl, area, new Vector2(Margin, y - 74f), new Vector2(Width - 2 * Margin, MaxHints * HintLine), TextAnchor.UpperLeft, "");
+            hintText = NewText(labelTpl, area, new Vector2(Margin, y - 82f), new Vector2(Width - 2 * Margin, 1000f), TextAnchor.UpperLeft, "");  // the game's text wraps only in a box with a height
+            hintText.verticalOverflow = VerticalWrapMode.Overflow;
             hintText.horizontalOverflow = HorizontalWrapMode.Wrap;
             hintText.fontSize = 12;
             hintText.color = Accent;
-            float height = combatPanelHeight = -(y - 74f - MaxHints * HintLine) + 12f;
+            float height = combatPanelHeight = hintsTop = -(y - 82f) + 22f;
             root.sizeDelta = new Vector2(Width, height);
             Place(area, Vector2.zero, new Vector2(Width, height));
             ClampToCanvas(root);
@@ -737,6 +857,25 @@ namespace DarkFogTuner
             t.color = Soft;
             t.raycastTarget = false;
             return t;
+        }
+
+        static InputField NewField(Text tpl, Transform parent, Vector2 pos, Vector2 size)
+        {
+            var bg = Card(parent, pos, size, Well);
+            bg.raycastTarget = true;
+            var text = NewText(tpl, bg.transform, new Vector2(10f, 0f), new Vector2(size.x - 20f, size.y), TextAnchor.MiddleLeft, "");
+            text.color = Ink;
+            text.supportRichText = false;
+            var hint = NewText(tpl, bg.transform, new Vector2(10f, 0f), new Vector2(size.x - 20f, size.y), TextAnchor.MiddleLeft, Lang.T("Profile name"));
+            hint.color = new Color(Soft.r, Soft.g, Soft.b, 0.5f);
+            var field = bg.gameObject.AddComponent<InputField>();
+            field.textComponent = text;
+            field.placeholder = hint;
+            field.targetGraphic = bg;
+            field.characterLimit = 14;  // fits a profile button
+            field.caretColor = Ink;
+            field.selectionColor = new Color32(253, 150, 94, 110);
+            return field;
         }
 
         static UIButton NewButton(GameObject tpl, Transform parent, Vector2 pos, Vector2 size, string label, UnityEngine.Events.UnityAction onClick)

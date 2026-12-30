@@ -1,3 +1,9 @@
+## 1.5.0
+
+- Own profiles: save the panel's settings under a name (up to four) and apply them in any galaxy with one click. The one-time threat level is not part of a profile.
+- The panel has English, Chinese and Turkish texts (EN / 中文 / TR buttons).
+- The panel's contents stay inside its frame, and the panel is only as tall as its hints need.
+
 ## 1.4.1
 
 - Fixed a critical bug where changing build speed or combat threat mutated `gameDesc.combatSettings`, shifting `GetClusterSeedKey()` on the next frame (resetting all 10 custom factors to ×1 while keeping the panel on the old values, compounding space fleet sizes and splitting `property.dsp` metadata). Those 5 vanilla reads are now transpiled to `history.combatSettings` instead.
@@ -32,18 +38,10 @@
 
 ## 1.3.1
 
-- Fixed values and headings glowing in the new look.
-
-## 1.3.0
-
-- New look built from the game's own window colours and fonts: a deeper panel that stays readable on bright ground, glass buttons, a round slider thumb.
+- New look built from the game's own window colours and fonts: a deeper panel that stays readable on bright ground, glass buttons, thin sliders with a round thumb.
 - Each slider now has a mark at the Normal value. A bar runs from that mark: orange when harder than Normal, blue when easier. Values at Normal are dimmed.
 - The button of the preset you are on is highlighted.
 - Rows are grouped, and difficulty and metadata stand out below them.
-
-## 1.2.0
-
-- Redesigned look: dark buttons, thin sliders with a warm accent, grouped rows.
 
 ## 1.1.0
 
